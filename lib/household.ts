@@ -1,5 +1,6 @@
 import "server-only";
 import { db } from "@/lib/db";
+import { lastGood } from "@/lib/last-good";
 
 export type FamilyMember = { name: string; email: string };
 
@@ -46,11 +47,14 @@ type Row = {
 };
 
 export async function getHousehold(): Promise<Household> {
-  const [row] = await db()<Row[]>`
-    select weather_zip, weather_place, weather_lat, weather_lon, units, outdoor_keywords, rotation_seconds,
-           to_char(night_start, 'HH24:MI') as night_start, to_char(night_end, 'HH24:MI') as night_end,
-           family_members, photo_sources, pin_hash
-    from famcal.household where id = 1`;
+  const [row] = await lastGood(
+    "household",
+    () => db()<Row[]>`
+      select weather_zip, weather_place, weather_lat, weather_lon, units, outdoor_keywords, rotation_seconds,
+             to_char(night_start, 'HH24:MI') as night_start, to_char(night_end, 'HH24:MI') as night_end,
+             family_members, photo_sources, pin_hash
+      from famcal.household where id = 1`,
+  );
   return {
     weatherZip: row.weather_zip,
     weatherPlace: row.weather_place,

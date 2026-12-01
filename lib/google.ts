@@ -1,5 +1,6 @@
 import "server-only";
 import { db } from "@/lib/db";
+import { bestEffort, lastGood } from "@/lib/last-good";
 import { decrypt, encrypt } from "@/lib/crypto";
 import { env } from "@/lib/env";
 import { DEFAULT_CALENDAR_COLORS } from "@/lib/colors";
@@ -95,8 +96,12 @@ export async function accessToken(accountId: string): Promise<string> {
   const cached = accessTokens.get(accountId);
   if (cached && cached.expires > Date.now() + 60_000) return cached.token;
 
-  const [row] = await db()<{ refresh_token_enc: string }[]>`
-    select refresh_token_enc from famcal.google_accounts where id = ${accountId}`;
+  // Kept encrypted, as in the database, so a refresh still works while the database is unreachable.
+  const [row] = await lastGood(
+    `refresh-token:${accountId}`,
+    () => db()<{ refresh_token_enc: string }[]>`
+      select refresh_token_enc from famcal.google_accounts where id = ${accountId}`,
+  );
   if (!row) throw new GoogleAuthError("account not found");
 
   const { ok, json } = await tokenRequest({
@@ -105,11 +110,17 @@ export async function accessToken(accountId: string): Promise<string> {
   });
   if (!ok || !json.access_token) {
     if (json.error === "invalid_grant") {
-      await db()`update famcal.google_accounts set status = 'reconnect' where id = ${accountId}`;
+      await bestEffort(
+        "flag account for reconnect",
+        () => db()`update famcal.google_accounts set status = 'reconnect' where id = ${accountId}`,
+      );
     }
     throw new GoogleAuthError(json.error ?? "refresh failed");
   }
-  await db()`update famcal.google_accounts set status = 'ok' where id = ${accountId} and status <> 'ok'`;
+  await bestEffort(
+    "mark account ok",
+    () => db()`update famcal.google_accounts set status = 'ok' where id = ${accountId} and status <> 'ok'`,
+  );
   accessTokens.set(accountId, {
     token: json.access_token,
     expires: Date.now() + (json.expires_in ?? 3600) * 1000,
@@ -169,17 +180,23 @@ export async function revoke(accountId: string) {
 }
 
 export async function listAccounts(): Promise<Account[]> {
-  return db()<Account[]>`
-    select id, email, name, picture, is_family as "isFamily", status
-    from famcal.google_accounts order by sort, created_at`;
+  return lastGood(
+    "accounts",
+    () => db()<Account[]>`
+      select id, email, name, picture, is_family as "isFamily", status
+      from famcal.google_accounts order by sort, created_at`,
+  );
 }
 
 export async function listCalendars(): Promise<CalendarRow[]> {
-  return db()<CalendarRow[]>`
-    select c.account_id as "accountId", c.calendar_id as "calendarId", c.summary, c.access_role as "accessRole",
-           c.is_primary as "isPrimary", c.color, c.selected
-    from famcal.calendars c join famcal.google_accounts a on a.id = c.account_id
-    order by a.sort, a.created_at, c.is_primary desc, c.summary`;
+  return lastGood(
+    "calendars",
+    () => db()<CalendarRow[]>`
+      select c.account_id as "accountId", c.calendar_id as "calendarId", c.summary, c.access_role as "accessRole",
+             c.is_primary as "isPrimary", c.color, c.selected
+      from famcal.calendars c join famcal.google_accounts a on a.id = c.account_id
+      order by a.sort, a.created_at, c.is_primary desc, c.summary`,
+  );
 }
 
 type GoogleCalendarListEntry = {
