@@ -4,6 +4,7 @@ import { redirect } from "next/navigation";
 import type { User } from "@supabase/supabase-js";
 import { createClient } from "@/lib/supabase/server";
 import { db } from "@/lib/db";
+import { lastGood } from "@/lib/last-good";
 
 export type Member = { userId: string; email: string };
 
@@ -15,9 +16,12 @@ export async function getUser(): Promise<User | null> {
   return user;
 }
 
+// Checked against the database on every call; during an outage, the last answer stands (lib/last-good).
 export async function isMember(userId: string): Promise<boolean> {
-  const rows = await db()`select 1 from famcal.members where user_id = ${userId}`;
-  return rows.length > 0;
+  return lastGood(`member:${userId}`, async () => {
+    const rows = await db()`select 1 from famcal.members where user_id = ${userId}`;
+    return rows.length > 0;
+  });
 }
 
 // For pages: signed in and on the famcal allowlist, or redirect.

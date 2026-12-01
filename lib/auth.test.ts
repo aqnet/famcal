@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { fakeSql, type FakeSql } from "@/test/fake-sql";
 
 let user: { id: string; email?: string } | null;
@@ -16,12 +16,15 @@ vi.mock("next/navigation", () => ({
 }));
 
 const { requireMemberApi, requireMemberPage, safeNext } = await import("./auth");
+const { clearLastGood } = await import("./last-good");
 
 beforeEach(() => {
+  clearLastGood();
   user = null;
   members = ["member-1"];
   sql = fakeSql((q) => (members.includes(q.values[0] as string) ? [{ "?column?": 1 }] : []));
 });
+afterEach(() => vi.restoreAllMocks());
 
 describe("requireMemberApi (FR-8, FR-9)", () => {
   it("answers 401 without a session", async () => {
@@ -45,6 +48,27 @@ describe("requireMemberApi (FR-8, FR-9)", () => {
     user = { id: "member-1" };
     members = [];
     expect(await requireMemberApi()).toMatchObject({ status: 403 });
+  });
+});
+
+describe("isMember during a database outage", () => {
+  const outage = () =>
+    fakeSql(() => {
+      throw Object.assign(new Error("write CONNECT_TIMEOUT"), { code: "CONNECT_TIMEOUT" });
+    });
+
+  it("keeps a member signed in on the last answer it read", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    user = { id: "member-1", email: "mom@example.com" };
+    expect(await requireMemberApi()).toEqual({ userId: "member-1", email: "mom@example.com" });
+    sql = outage();
+    expect(await requireMemberApi()).toEqual({ userId: "member-1", email: "mom@example.com" });
+  });
+
+  it("fails rather than guess for someone it never checked", async () => {
+    user = { id: "member-1" };
+    sql = outage();
+    await expect(requireMemberApi()).rejects.toThrow("CONNECT_TIMEOUT");
   });
 });
 

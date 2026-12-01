@@ -6,7 +6,7 @@ vi.mock("@/lib/db", () => ({ db: () => sql }));
 
 const { encrypt } = await import("./crypto");
 const { DEFAULT_CALENDAR_COLORS } = await import("./colors");
-const { accessToken, connectFailure, gcal, GoogleApiError, GoogleAuthError, syncCalendars } =
+const { accessToken, connectFailure, gcal, GoogleApiError, GoogleAuthError, listAccounts, syncCalendars } =
   await import("./google");
 
 const fetchMock = vi.fn();
@@ -24,11 +24,43 @@ beforeEach(() => {
     q.text.includes("refresh_token_enc") ? [{ refresh_token_enc: encrypt("refresh-1") }] : [],
   );
 });
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => {
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+});
 
 // Access tokens are cached per account for the life of the module, so each test uses its own id.
 let n = 0;
 const newAccount = () => `acc-${++n}`;
+
+const outage = () =>
+  fakeSql(() => {
+    throw Object.assign(new Error("write CONNECT_TIMEOUT"), { code: "CONNECT_TIMEOUT" });
+  });
+
+describe("during a database outage", () => {
+  it("still refreshes an access token with the refresh token it read before", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const id = newAccount();
+    fetchMock.mockResolvedValueOnce(json({ access_token: "tok-1", expires_in: 0 }));
+    expect(await accessToken(id)).toBe("tok-1");
+
+    sql = outage();
+    fetchMock.mockResolvedValueOnce(json({ access_token: "tok-2", expires_in: 3600 }));
+    expect(await accessToken(id)).toBe("tok-2"); // marking the account ok failed, and didn't matter
+    const body = new URLSearchParams(fetchMock.mock.calls[1][1].body as URLSearchParams);
+    expect(body.get("refresh_token")).toBe("refresh-1");
+  });
+
+  it("lists the accounts it last read", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const accounts = [{ id: "a", email: "family@example.com", isFamily: true, status: "ok" }];
+    sql = fakeSql((q) => (q.text.includes("from famcal.google_accounts order by") ? accounts : []));
+    expect(await listAccounts()).toEqual(accounts);
+    sql = outage();
+    expect(await listAccounts()).toEqual(accounts);
+  });
+});
 
 describe("accessToken", () => {
   it("refreshes once, then serves the cached token until it nears expiry", async () => {

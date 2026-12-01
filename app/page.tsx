@@ -4,16 +4,29 @@ import { listAccounts } from "@/lib/google";
 import { Display } from "@/components/display/display";
 import { HomePage } from "@/components/home-page";
 import { googleStatusText } from "@/lib/format";
+import { ReconnectingPage } from "@/components/reconnecting";
+import type { Account } from "@/lib/google";
 
 export const dynamic = "force-dynamic";
 
 export default async function Home({ searchParams }: { searchParams: Promise<{ google?: string }> }) {
   const user = await getUser();
   if (!user) return <HomePage />;
-  if (!(await isMember(user.id))) redirect("/auth/no-access");
+
+  // The database is the one dependency here that can be down while the session is fine. Without it,
+  // show a screen that retries by itself rather than a 500 the kitchen display can't recover from.
+  let member: boolean;
+  let accounts: Account[];
+  try {
+    member = await isMember(user.id);
+    accounts = member ? await listAccounts() : [];
+  } catch (err) {
+    console.error("home: database unavailable", err);
+    return <ReconnectingPage />;
+  }
+  if (!member) redirect("/auth/no-access");
 
   const status = googleStatusText((await searchParams).google);
-  const accounts = await listAccounts();
 
   // One-time setup until the first Google account is connected (FR-1).
   if (!accounts.length) {

@@ -19,6 +19,7 @@ import {
   type CalendarRow,
 } from "@/lib/google";
 import { getCache, getHousehold, setCache } from "@/lib/household";
+import { bestEffort } from "@/lib/last-good";
 
 export type EventsResponse = {
   events: CalEvent[];
@@ -87,7 +88,7 @@ export async function listEvents(timeMin: string, timeMax: string): Promise<Even
       }),
   );
 
-  if (seenGuests.size) await rememberGuests([...seenGuests]);
+  if (seenGuests.size) await bestEffort("remember guests", () => rememberGuests([...seenGuests]));
 
   return {
     events: dedupeEvents(lists.flat(), family?.id),
